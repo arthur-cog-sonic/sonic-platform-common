@@ -217,6 +217,40 @@ class YCable(YCableBase):
         except Exception as e:
             self.log_warning("Failed to load chassis due to {}".format(repr(e)))
 
+    def _extend_epoch_to_64bit(self, epoch_32bit):
+        """
+        Y2K38 Fix: Extend a 32-bit hardware timestamp to 64-bit.
+
+        Hardware devices may only support 32-bit timestamps which will overflow
+        on January 19, 2038 (Unix timestamp 2147483647). This method extends
+        the 32-bit timestamp to 64-bit by detecting if the timestamp appears
+        to have wrapped around.
+
+        The algorithm assumes that if the 32-bit timestamp is significantly
+        smaller than the current time modulo 2^32, then the timestamp has
+        wrapped and we need to add 2^32 to get the correct 64-bit value.
+
+        Args:
+            epoch_32bit: A 32-bit unsigned integer timestamp from hardware
+
+        Returns:
+            A 64-bit integer timestamp that correctly represents dates beyond 2038
+        """
+        if epoch_32bit == 0xFFFFFFFF:
+            return epoch_32bit
+
+        current_time = int(time.time())
+        max_32bit = 0xFFFFFFFF
+
+        current_time_32bit = current_time & max_32bit
+
+        if epoch_32bit < current_time_32bit - (max_32bit // 2):
+            epoch_64bit = epoch_32bit + max_32bit + 1
+        else:
+            epoch_64bit = epoch_32bit
+
+        return epoch_64bit
+
     def read_mmap(self, page, byte, len=1):
         """
         This API converts memory map page and offset to linear address, then returns eeprom values
@@ -2570,14 +2604,15 @@ class YCable(YCableBase):
                         for curr_idx in range(0, fetch_cnt):
                             byte_offset = curr_idx * YCable.EVENTLOG_PAYLOAD_SIZE
                             event_id = struct.unpack_from('<H', event_data[byte_offset + 0: byte_offset + 2])[0]
-                            epoch = struct.unpack_from('<I', event_data[byte_offset + 2: byte_offset + 6])[0]
+                            epoch_32bit = struct.unpack_from('<I', event_data[byte_offset + 2: byte_offset + 6])[0]
                             epoch_ms = struct.unpack_from('<H', event_data[byte_offset + 6: byte_offset + 8])[0]
                             event_type = struct.unpack_from('<H', event_data[byte_offset + 8: byte_offset + 10])[0]
                             detail1 = struct.unpack_from('<I', event_data[byte_offset + 10: byte_offset + 14])[0]
                             detail2 = struct.unpack_from('<I', event_data[byte_offset + 14: byte_offset + 18])[0]
 
-                            if epoch != 0xFFFFFFFF:
+                            if epoch_32bit != 0xFFFFFFFF:
                                 entry = {}
+                                epoch = self._extend_epoch_to_64bit(epoch_32bit)
 
                                 entry['EventId'] = event_id
                                 entry['Timestamp'] = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(epoch)) + '.%03d' % (epoch_ms)
